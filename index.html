@@ -434,22 +434,30 @@ const $ = id => document.getElementById(id);
 const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const DOW = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const PERIODS = {fiveminute:"5 min", hour:"Hourly", day:"Daily", month:"Monthly", year:"Yearly"};
-/* def: default number of buckets (0 = everything). presets: [chip label, buckets] */
+/* def: default range (0 = everything). presets: [chip label, n]. n > 0 = that many recent buckets (short periods only);
+   n < 0 = a calendar period (CAL), so Daily/Monthly totals match what vnStat reports for a month / year. */
+const CAL = {"-1":["This month","month",0],"-2":["Last month","month",-1],"-3":["This year","year",0],"-4":["Last year","year",-1]};
+function calWindow(code){
+  const [,unit,off]=CAL[code], d=new Date();
+  return unit==="month" ? {start:new Date(d.getFullYear(),d.getMonth()+off,1), end:new Date(d.getFullYear(),d.getMonth()+off+1,1)}
+                        : {start:new Date(d.getFullYear()+off,0,1), end:new Date(d.getFullYear()+off+1,0,1)};
+}
 const RANGES = {
   fiveminute:{def:72,  presets:[["1H",12],["6H",72],["12H",144],["24H",288]]},
   hour:      {def:48,  presets:[["12H",12],["24H",24],["48H",48],["7D",168]]},
-  day:       {def:30,  presets:[["7D",7],["30D",30],["90D",90],["1Y",365]]},
-  month:     {def:12,  presets:[["3M",3],["6M",6],["12M",12],["2Y",24]]},
+  day:       {def:-1,  presets:[["This month",-1],["Last month",-2],["This year",-3]]},
+  month:     {def:-3,  presets:[["This year",-3],["Last year",-4]]},
   year:      {def:0,   presets:[]}
 };
-const DEF = {v:3, theme:"oled", appearance:"auto", units:"iec", rel:true, refresh:30, mode:"stack", server:"", iface:{}, period:"fiveminute", range:{}};
+const DEF = {v:4, theme:"oled", appearance:"auto", units:"iec", rel:true, refresh:30, mode:"stack", server:"", iface:{}, period:"fiveminute", range:{}};
 const lsGet = k => { try { return localStorage.getItem(k) } catch (e) { return null } };
 const lsSet = (k,v) => { try { localStorage.setItem(k,v) } catch (e) {} };
 function loadSet(){
   try{
     const o=JSON.parse(lsGet("vnstat:settings")||"{}")||{};
-    if (o.v!==3){ delete o.period; delete o.iface; delete o.range }      // new defaults (5 min, eth0) apply once to older saved views
-    return Object.assign({}, DEF, o, {v:3});
+    if (!(o.v>=3)){ delete o.period; delete o.iface; delete o.range }
+    if (!(o.v>=4) && o.range){ delete o.range.day; delete o.range.month }   // Daily/Monthly now default to the calendar month/year      // new defaults (5 min, eth0) apply once to older saved views
+    return Object.assign({}, DEF, o, {v:4});
   }catch(e){ return {...DEF} }
 }
 const S = {set:loadSet(), period:"fiveminute", fails:0, dismissed:false, config:window.__CONFIG__ || {servers:[]}, server:null, data:null, iface:null, rows:[],
@@ -560,13 +568,15 @@ function floorSlot(p,t){
 const entryOf = (p,t) => { const d=new Date(t); return {date:{year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate()}, time:{hour:d.getHours(),minute:d.getMinutes()}} };
 function countSlots(p,a,b){ let n=0,t=a; while (t<=b && n<200000){ n++; t=addSlots(p,t,1) } return n }
 function buildSlots(p,all,want){
+  const win=want<0?calWindow(want):null;
   const map=new Map(all.map(e=>[floorSlot(p,ts(e)),e]));            // snap each bucket to its slot
   const nowF=floorSlot(p,Date.now());
   const firstT=all.length?floorSlot(p,ts(all[0])):nowF, endT=Math.max(nowF,all.length?floorSlot(p,ts(all[all.length-1])):nowF);
   const total=countSlots(p,firstT,endT);
-  const isAll=!want||want>=total;
-  const slots=[]; let t=isAll?firstT:addSlots(p,endT,-(want-1));
-  while (t<=endT && slots.length<200000){ slots.push({t,e:map.get(t),cur:t>=nowF}); t=addSlots(p,t,1) }
+  const isAll=!win&&(!want||want>=total);
+  const stop=win?Math.min(endT,floorSlot(p,win.end.getTime()-1)):endT;
+  const slots=[]; let t=win?floorSlot(p,win.start.getTime()):isAll?firstT:addSlots(p,endT,-(want-1));
+  while (t<=stop && slots.length<200000){ slots.push({t,e:map.get(t),cur:t>=nowF}); t=addSlots(p,t,1) }
   return {slots,total,isAll};
 }
 const unitNoun = p => ({fiveminute:"5-min interval",hour:"hour",day:"day",month:"month",year:"year"})[p];
@@ -923,8 +933,10 @@ function render(){
   const all=S.period?(tr[S.period]||[]).slice().sort((a,b)=>ts(a)-ts(b)):[];
   const R=RANGES[S.period]||{def:0,presets:[]};
   let want=S.set.range[S.period]; if (want===undefined) want=R.def;
+  if (want<0 && !R.presets.some(([,n])=>n===want)) want=R.def;
   const B=S.period?buildSlots(S.period,all,want):{slots:[],total:0,isAll:true};
-  const chips=[...R.presets.filter(([,n])=>n<B.total).map(([l,n])=>({l,n})),{l:"All",n:0}];
+  const firstMs=all.length?ts(all[0]):Infinity;
+  const chips=[...R.presets.filter(([,n])=>n<0?(n===-1||n===-3||firstMs<calWindow(n).end.getTime()):n<B.total).map(([l,n])=>({l,n})),{l:"All",n:0}];
   $("ranges").innerHTML=chips.map(c=>`<button data-n="${c.n}" class="${(c.n===0?B.isAll:(!B.isAll&&c.n===want))?"on":""}">${c.l}</button>`).join("");
   $("ranges").hidden=B.total<2;
 
@@ -936,7 +948,7 @@ function render(){
   S.rows=rows;
   const rec=rows.filter(r=>r.has), G=gapInfo(rows);
   $("sub-main").textContent = rows.length
-    ? `${B.isAll?"All ":"Last "}${spanText(S.period,rows.length)} · ${rows[0].label}${rows.length>1?" – "+rows[rows.length-1].label:""}`
+    ? `${want<0?CAL[want][0]:B.isAll?"All "+spanText(S.period,rows.length):"Last "+spanText(S.period,rows.length)} · ${rows[0].label}${rows.length>1?" – "+rows[rows.length-1].label:""}`
     : "No data yet";
   $("lgap").hidden=!G.missing;
 

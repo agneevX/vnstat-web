@@ -12,6 +12,9 @@
    (Safari toolbar / tab bar) tinted with the page background via <meta name="theme-color">. */
 (function () {
   const THEMES = /*THEMES-START*/{
+    oled: { name: "OLED",
+      light: {bg:"#f3f5f9",card:"#ffffff",fg:"#0f172a",fg2:"#334155",mut:"#5b6b82",line:"#e2e8f0",rx:"#2563eb",tx:"#7c3aed",acc:"#2563eb",onacc:"#ffffff"},
+      dark:  {bg:"#000000",card:"#0c0e13",fg:"#f4f7fc",fg2:"#cfd6e3",mut:"#9ba7bb",line:"#222834",rx:"#5aa2ff",tx:"#d890ff",acc:"#5aa2ff",onacc:"#04101f"} },
     default: { name: "Default",
       light: {bg:"#f3f5f9",card:"#ffffff",fg:"#0f172a",fg2:"#334155",mut:"#5b6b82",line:"#e2e8f0",rx:"#2563eb",tx:"#7c3aed",acc:"#2563eb",onacc:"#ffffff"},
       dark:  {bg:"#0a0e16",card:"#121826",fg:"#f1f5fb",fg2:"#cbd5e4",mut:"#9aa7bc",line:"#263042",rx:"#5aa2ff",tx:"#d890ff",acc:"#5aa2ff",onacc:"#06101f"} },
@@ -43,7 +46,7 @@
   const mq = matchMedia("(prefers-color-scheme: dark)");
   function apply() {
     let s = {}; try { s = JSON.parse(localStorage.getItem("vnstat:settings") || "{}"); } catch (e) {}
-    const theme = THEMES[s.theme] ? s.theme : "default", ap = s.appearance || "auto";
+    const theme = THEMES[s.theme] ? s.theme : "oled", ap = s.appearance || "auto";
     const mode = ap === "dark" || (ap === "auto" && mq.matches) ? "dark" : "light";
     const r = document.documentElement;
     r.dataset.theme = theme; r.dataset.mode = mode; r.style.colorScheme = mode;
@@ -61,7 +64,7 @@
 [hidden]{display:none!important}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;background:var(--bg)}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 var(--font);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;min-height:100vh}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 var(--font);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;min-height:100vh;min-height:100dvh}
 main{max-width:1120px;margin:0 auto;padding:20px 16px 48px;padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
 select,button,input{font:inherit;color:var(--fg)}
 select,input[type=text],input[type=url]{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px;min-width:0}
@@ -84,8 +87,9 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.02em;margin:0}
 
 :root{--ctl-h:40px}
 .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px 12px;margin-bottom:16px}
-.tl,.tr2{display:flex;gap:8px;align-items:center;min-width:0}
-.tr2{justify-content:flex-end}
+.tl{display:flex;gap:8px;align-items:center;min-width:0}
+.hbtns{display:flex;gap:8px;align-items:center;margin-left:auto}
+.hbtns .btn{height:var(--ctl-h)}
 .tc{justify-self:center;max-width:100%;overflow-x:auto}
 @media (max-width:860px){.toolbar{grid-template-columns:minmax(0,1fr) auto}.tc{grid-column:1/-1;grid-row:2}}
 .seg{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px;flex-wrap:wrap}
@@ -207,7 +211,7 @@ body:not(.ready) canvas{visibility:hidden}
 @keyframes spin{to{transform:rotate(360deg)}}
 .spin svg{animation:spin .8s linear infinite}
 /* settings dialog */
-dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--fg);padding:0;width:min(640px,calc(100vw - 24px));max-height:calc(100vh - 32px);box-shadow:0 20px 60px rgba(0,0,0,.4)}
+dialog{overscroll-behavior:contain;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--fg);padding:0;width:min(640px,calc(100vw - 24px));max-height:calc(100vh - 32px);box-shadow:0 20px 60px rgba(0,0,0,.4)}
 dialog::backdrop{background:rgba(0,0,0,.5)}
 .dh{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--card);z-index:2}
 .dh h2{margin:0;font-size:17px}
@@ -230,13 +234,100 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 .msg{font-size:13px;margin-top:8px;min-height:18px}
 .msg.err{color:#ef4444}
 .msg.ok{color:#22c55e}
+
+/* ---------- phones: iOS HIG — 44pt targets, 16px inputs, full-bleed cards, no truncation ---------- */
+@media (max-width:640px){
+  :root{--ctl-h:44px}
+  body{font-size:15px}
+  main{padding:max(12px,env(safe-area-inset-top)) 0 calc(32px + env(safe-area-inset-bottom));padding-left:0;padding-right:0}
+  header,.toolbar,.notice{margin-left:max(16px,env(safe-area-inset-left));margin-right:max(16px,env(safe-area-inset-right))}
+  header{flex-wrap:nowrap;gap:8px}
+  .brand{flex:1;min-width:0;flex-wrap:wrap}
+  h1{font-size:26px}
+  .hbtns .pill{height:var(--ctl-h);padding:0 14px}
+  select,input[type=text],input[type=url]{font-size:16px;min-height:var(--ctl-h);border-radius:12px}
+  .btn{min-height:var(--ctl-h);padding:0 16px;border-radius:12px}
+  .toolbar{grid-template-columns:minmax(0,1fr);gap:10px}
+  .toolbar>div:empty{display:none}
+  .tl{flex-wrap:wrap}
+  .tl .pick{flex:1 1 100%;max-width:none}
+  .pick select{font-size:16px;min-height:0}
+  .tc{grid-column:auto;grid-row:auto;justify-self:stretch;overflow:visible}
+  .toolbar .seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:100%}
+  .toolbar .seg button{padding:0 2px;font-size:14px}
+  .seg{border-radius:12px}
+  .seg button{min-height:40px;border-radius:9px}
+  /* full-bleed cards */
+  .panel,.now,.life,.card{border-left:0;border-right:0;border-radius:0;padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .panel{padding-top:16px;padding-bottom:16px}
+  .hero,.grid,.cards{gap:12px;margin-bottom:12px}
+  .panel{margin-bottom:12px}
+  .grid>.panel{margin-bottom:0}
+  .now,.life{min-height:0;padding-top:16px;padding-bottom:16px}
+  .nbig b{font-size:36px}
+  .ngrid{grid-template-columns:1fr 1fr}
+  .ngrid b{font-size:17px}
+  .ngrid small,.kick,.nh .mut,.nlast{font-size:13px}
+  .lk{font-size:13.5px}
+  .sub,.selbar .hint,.selgrid small,.selgrid span{font-size:13px}
+  .panel h2{font-size:17px}
+  .sub{margin-bottom:12px}
+  .phead{flex-direction:column;align-items:stretch;gap:2px}
+  .ctl{flex-wrap:nowrap;width:100%;margin-bottom:12px}
+  .ctl .seg:first-child{flex:1 1 auto;display:grid;grid-auto-flow:column;grid-auto-columns:1fr}
+  .ctl .seg button{padding:0 12px}
+  .ctl .seg:last-child{flex:none;display:grid;grid-auto-flow:column;grid-auto-columns:auto}
+  .ctl .seg:first-child button{padding:0 4px}
+  .selgrid{grid-template-columns:1fr 1fr}
+  .selgrid b{font-size:16px}
+  .selhead .btn{min-height:40px}
+  canvas.big{height:260px}
+  canvas.mid{height:220px}
+  .legend{gap:4px 20px;flex-wrap:wrap;font-size:13px}
+  .legend span{min-height:36px}
+  .dl{font-size:15px;gap:10px}
+  .tip{white-space:normal;max-width:min(260px,calc(100vw - 32px))}
+  /* details: one card per row instead of a 4-column table that would scroll sideways */
+  .tablebox{margin:0 calc(-1*max(16px,env(safe-area-inset-left)));border-left:0;border-right:0;border-radius:0;max-height:70vh;max-height:70dvh;overscroll-behavior:contain}
+  table,tbody,tfoot,tbody tr,tfoot tr,tbody td,tfoot td{display:block}
+  thead{display:block;position:sticky;top:0;z-index:2;background:var(--card);border-bottom:1px solid var(--line)}
+  thead tr{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px}
+  thead th{display:block;position:static;flex:none;width:auto!important;border:0;border-radius:99px;background:var(--hover);padding:0 12px;line-height:36px;font-size:13px;white-space:nowrap;text-align:center}
+  tbody tr,tfoot tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px 10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+  tbody td,tfoot td{width:auto!important;padding:0;border:0;position:static;white-space:normal;text-align:left;background:none!important;font-size:14px}
+  td:first-child{grid-column:1/-1;font-weight:650;font-size:15px;margin-bottom:2px}
+  td.num{font-weight:600}
+  td.num::before{content:attr(data-l);display:block;color:var(--mut);font-size:12px;font-weight:500}
+  tfoot{position:sticky;bottom:0;background:var(--card);border-top:2px solid var(--line)}
+  tfoot tr{border-bottom:0}
+  /* settings become a bottom sheet */
+  dialog{width:100%;max-width:none;margin:auto 0 0;border-radius:18px 18px 0 0;border-bottom:0;max-height:92vh;max-height:92dvh}
+  .dh{padding:12px 16px}
+  .db{padding:4px 16px calc(24px + env(safe-area-inset-bottom));max-height:calc(92dvh - 64px)}
+  .row>label:first-child{min-width:0;flex:1 0 100%}
+  .row select{flex:1 1 100%}
+  .row .seg{width:100%;display:grid;grid-auto-flow:column;grid-auto-columns:1fr}
+  .themes{grid-template-columns:1fr 1fr}
+  .srv{grid-template-columns:minmax(0,1fr) var(--ctl-h)}
+  .srv .u,.srv .z{grid-column:1/-1;order:3}
+  .srv .x{padding:0;justify-content:center}
+  .ifr{grid-template-columns:1fr}
+  .conn{top:max(12px,env(safe-area-inset-top));width:calc(100vw - 24px)}
+  .conn-f .btn{flex:1}
+  .toast{bottom:calc(20px + env(safe-area-inset-bottom))}
+}
+@media (max-width:370px){.ctl{flex-wrap:wrap}.ctl .seg:last-child{width:100%;grid-auto-columns:1fr}}
+@media (max-width:640px) and (pointer:coarse){ a,button,select{touch-action:manipulation} }
 </style>
 </head>
 <body>
 <main>
 <header>
   <div class="brand"><h1>vnStat</h1><span class="mut" id="ver"></span></div>
-  <button class="pill" id="offline" hidden title="Show connection details"><span class="dot bad"></span>Offline</button>
+  <div class="hbtns"><button class="pill" id="offline" hidden title="Show connection details"><span class="dot bad"></span>Offline</button>
+    <button class="btn ibtn" id="reload" title="Refresh now" aria-label="Refresh now"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg></button>
+    <button class="btn ibtn" id="open-settings" title="Settings" aria-label="Settings" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/></svg></button>
+  </div>
 </header>
 
 <div class="toolbar">
@@ -245,10 +336,8 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
     <label class="pick" id="w-iface" title="Network interface"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20V5M3.5 8.5 7 5l3.5 3.5M17 4v15M13.5 15.5 17 19l3.5-3.5"/></svg></span><select id="iface" aria-label="Interface"></select></label>
   </div>
   <div class="tc"><div class="seg" id="tabs" role="group" aria-label="Period"></div></div>
-  <div class="tr2">
-    <button class="btn ibtn" id="reload" title="Refresh now" aria-label="Refresh now"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg></button>
-    <button class="btn ibtn" id="open-settings" title="Settings" aria-label="Settings" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/></svg></button>
-  </div>
+  <div></div>
+
 </div>
 
 <div class="hero" id="hero">
@@ -353,7 +442,7 @@ const RANGES = {
   month:     {def:12,  presets:[["3M",3],["6M",6],["12M",12],["2Y",24]]},
   year:      {def:0,   presets:[]}
 };
-const DEF = {v:3, theme:"default", appearance:"auto", units:"iec", rel:true, refresh:30, mode:"stack", server:"", iface:{}, period:"fiveminute", range:{}};
+const DEF = {v:3, theme:"oled", appearance:"auto", units:"iec", rel:true, refresh:30, mode:"stack", server:"", iface:{}, period:"fiveminute", range:{}};
 const lsGet = k => { try { return localStorage.getItem(k) } catch (e) { return null } };
 const lsSet = (k,v) => { try { localStorage.setItem(k,v) } catch (e) {} };
 function loadSet(){
@@ -971,10 +1060,10 @@ function table(){
   const max=Math.max(1,...rec.map(r=>r.v.tot)), bar=hexA(css("--acc"),.2);
   $("tbody").innerHTML=rows.map(r=>{
     const [a,b,t]=trio(r.v.rx,r.v.tx), w=(r.v.tot/max*100).toFixed(1);
-    return `<tr><td>${esc(r.abs)}</td><td class="num">${a}</td><td class="num">${b}</td><td class="num" style="background:linear-gradient(270deg,${bar} ${w}%,transparent ${w}%)">${t}</td></tr>`;
+    return `<tr><td>${esc(r.abs)}</td><td class="num" data-l="Download">${a}</td><td class="num" data-l="Upload">${b}</td><td class="num" data-l="Total" style="background:linear-gradient(270deg,${bar} ${w}%,transparent ${w}%)">${t}</td></tr>`;
   }).join("");
   const rx=rec.reduce((x,r)=>x+r.v.rx,0), tx=rec.reduce((x,r)=>x+r.v.tx,0), [fa,fb,ft]=trio(rx,tx);
-  $("tfoot").innerHTML=rec.length?`<tr><td>Total · ${rec.length.toLocaleString()} recorded</td><td class="num">${fa}</td><td class="num">${fb}</td><td class="num">${ft}</td></tr>`:"";
+  $("tfoot").innerHTML=rec.length?`<tr><td>Total · ${rec.length.toLocaleString()} recorded</td><td class="num" data-l="Download">${fa}</td><td class="num" data-l="Upload">${fb}</td><td class="num" data-l="Total">${ft}</td></tr>`:"";
   const miss=S.rows.filter(r=>r.missing).length;
   $("sub-det").textContent=rec.length
     ? `${countNoun(S.period,rec.length)} recorded · ${rec[0].abs} – ${rec[rec.length-1].abs}${miss?` · ${miss.toLocaleString()} with no data aren’t listed`:""} · click a column to sort`

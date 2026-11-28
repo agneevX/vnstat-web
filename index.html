@@ -449,7 +449,7 @@ const RANGES = {
   month:     {def:-3,  presets:[["This year",-3],["Last year",-4]]},
   year:      {def:0,   presets:[]}
 };
-const DEF = {v:4, theme:"oled", appearance:"auto", units:"iec", rel:true, refresh:30, mode:"stack", server:"", iface:{}, period:"fiveminute", range:{}};
+const DEF = {v:4, theme:"oled", appearance:"auto", units:"iec", rel:true, refresh:30, mode:"stack", server:"", iface:{}, period:"day", range:{}};
 const lsGet = k => { try { return localStorage.getItem(k) } catch (e) { return null } };
 const lsSet = (k,v) => { try { localStorage.setItem(k,v) } catch (e) {} };
 function loadSet(){
@@ -460,7 +460,7 @@ function loadSet(){
     return Object.assign({}, DEF, o, {v:4});
   }catch(e){ return {...DEF} }
 }
-const S = {set:loadSet(), period:"fiveminute", fails:0, dismissed:false, config:window.__CONFIG__ || {servers:[]}, server:null, data:null, iface:null, rows:[],
+const S = {set:loadSet(), period:"day", fails:0, dismissed:false, config:window.__CONFIG__ || {servers:[]}, server:null, data:null, iface:null, rows:[],
            show:{rx:true,tx:true}, sort:{k:"t",d:-1}, donut:null, sel:null,
            stamp:0, stale:false, failing:false, err:"", inflight:null, ac:null, lastDone:0, nextAt:0, timer:0, cd:0};
 const saveSet = () => lsSet("vnstat:settings", JSON.stringify(S.set));

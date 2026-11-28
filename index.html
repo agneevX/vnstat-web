@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f3f5f9">
-<title>vnStat Dashboard</title>
+<title>vnStat</title>
 <!--BOOT-->
 <script>
 /* Theme bootstrap: runs before first paint so there is no flash, and keeps the browser chrome
@@ -785,6 +785,44 @@ function ifaceLabel(itf){
   const f=(srvCfg(S.server)?.interfaces||{})[itf.name] || itf.alias;
   return f && f!==itf.name ? `${f} (${itf.name})` : itf.name;
 }
+
+/* ---------- URL + tab title: #/<server>/<interface>/<period>/<range> ---------- */
+const PSLUG = {fiveminute:"5min", hour:"hourly", day:"daily", month:"monthly", year:"yearly"};
+const encSeg = x => encodeURIComponent(x);
+const decSeg = x => { try { return decodeURIComponent(x) } catch (e) { return x } };
+function rangeSlug(p,n){
+  if (!n) return "all";
+  if (n<0) return CAL[n][0].toLowerCase().replace(/ /g,"-");
+  const pr=(RANGES[p]&&RANGES[p].presets||[]).find(x=>x[1]===n);
+  return pr ? pr[0].toLowerCase() : String(n);
+}
+function parseRange(p,r){
+  r=(r||"").toLowerCase(); if (r==="all") return 0;
+  const pr=(RANGES[p]&&RANGES[p].presets||[]).find(x=>x[0].toLowerCase().replace(/ /g,"-")===r);
+  if (pr) return pr[1];
+  return /^\d+$/.test(r) && +r>0 ? +r : undefined;
+}
+function readHash(){
+  const m=location.hash.match(/^#\/([^/]*)\/([^/]*)\/([^/]*)\/([^/]*)$/); if (!m) return null;
+  const [sv,ifc,per,rng]=m.slice(1).map(decSeg), out={};
+  if (S.config.servers.some(x=>x.id===sv)) out.server=sv;
+  if (ifc) out.iface=ifc;
+  const p=Object.keys(PSLUG).find(k=>PSLUG[k]===per);
+  if (p){ out.period=p; const n=parseRange(p,rng); if (n!==undefined) out.range=n }
+  return out;
+}
+function syncTitle(){
+  const itf=S.data&&S.data.interfaces.find(i=>i.name===S.iface), multi=S.config.servers.length>1;
+  const parts=[S.period&&PERIODS[S.period], itf?ifaceLabel(itf):null, multi?(srvCfg(S.server)||{}).name:null].filter(Boolean);
+  document.title=(S.fails>=POPUP_AFTER?"⚠ Offline · ":"")+(parts.length?parts.join(" · ")+" — vnStat":"vnStat");
+}
+function syncUrl(want){
+  if (S.server&&S.iface&&S.period){
+    const h=`#/${encSeg(S.server)}/${encSeg(S.iface)}/${PSLUG[S.period]}/${rangeSlug(S.period,want)}`;
+    if (location.hash!==h){ try{ history.replaceState(null,"",h) }catch(e){} }
+  }
+  syncTitle();
+}
 function fillServers(){
   const sel=$("server"); $("w-server").hidden=S.config.servers.length<2;
   sel.innerHTML=S.config.servers.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
@@ -816,6 +854,7 @@ function renderConn(){
     $("conn-r").textContent=S.inflight?"Reconnecting…":`Retrying in ${Math.max(0,Math.ceil((S.nextAt-Date.now())/1000))}s · attempt ${S.fails+1}`;
   }
   if (box.hidden===show) box.hidden=!show;
+  syncTitle();
 }
 /* Polling (vnStat has no push channel): every 5s while disconnected, otherwise on the chosen interval. */
 function plan(){
@@ -939,6 +978,7 @@ function render(){
   const chips=[...R.presets.filter(([,n])=>n<0?(n===-1||n===-3||firstMs<calWindow(n).end.getTime()):n<B.total).map(([l,n])=>({l,n})),{l:"All",n:0}];
   $("ranges").innerHTML=chips.map(c=>`<button data-n="${c.n}" class="${(c.n===0?B.isAll:(!B.isAll&&c.n===want))?"on":""}">${c.l}</button>`).join("");
   $("ranges").hidden=B.total<2;
+  syncUrl(want);
 
   const rows=B.slots.map(({t,e,cur})=>{
     const ent=e||entryOf(S.period,t);
@@ -1186,9 +1226,25 @@ $("save-cfg").onclick=async()=>{
   finally{ btn.disabled=false }
 };
 
+addEventListener("hashchange",()=>{            // edited by hand, or a bookmark clicked in the same tab
+  const H=readHash(); if (!H) return;
+  if (H.period){ S.period=S.set.period=H.period; if (H.range!==undefined) S.set.range[H.period]=H.range }
+  const sv=H.server||S.server;
+  if (H.iface) S.set.iface[sv]=H.iface;
+  if (sv!==S.server){ switchServer(sv); return }
+  if (H.iface){ fillIfaces() }
+  S.sel=null; render(); drawAll();
+});
+
 /* ---------- boot ---------- */
 (function init(){
   const cfg=S.config.servers;
+  const H=readHash();
+  if (H){
+    if (H.server) S.set.server=H.server;
+    if (H.iface) S.set.iface[H.server||S.set.server]=H.iface;
+    if (H.period){ S.set.period=H.period; if (H.range!==undefined) S.set.range[H.period]=H.range }
+  }
   S.server = cfg.some(s=>s.id===S.set.server) ? S.set.server : cfg[0]?.id;
   fillServers(); syncMode();
   if (S.set.period in PERIODS) S.period=S.set.period;

@@ -126,6 +126,29 @@ def _zone(name):
         raise SourceError(f"unknown timezone '{name}' (use a name like Asia/Kolkata or UTC)")
 
 
+def _detect_tz(p, updated):
+    """vnStat writes local wall-clock times, and this process may run in another zone (typically a UTC container).
+    The database file's mtime is a real instant, and `interface.updated` is the same moment as the host wrote it,
+    so the difference reveals the host's UTC offset. Returns a fixed-offset tzinfo, or None to keep this machine's zone."""
+    try:
+        now = time.time()
+        mt = max(f.stat().st_mtime for f in (p, p.with_name(p.name + "-wal")) if f.exists())
+        naive = _when(updated)
+        as_utc = calendar.timegm(naive.timetuple())          # the wall-clock read as if it were UTC
+        local = naive.timestamp()                            # ...read in this machine's zone
+        off = round((as_utc - mt) / 900) * 900              # host's UTC offset; real offsets are multiples of 15 minutes
+        if abs(off) > 14 * 3600 or off == round((as_utc - local) / 900) * 900:
+            return None                                      # implausible, or this machine's zone already agrees
+        live = now - mt < 1200                               # being written right now: mtime is trustworthy
+        if live and abs(local - mt) > 1200:
+            return timezone(timedelta(seconds=off))
+        if not live and local - now > 1800 and as_utc - off <= now + 600 and abs(as_utc - off - mt) < 1200:
+            return timezone(timedelta(seconds=off))          # stale file, but the local reading is impossible (in the future)
+    except (OSError, ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
 def read_sqlite(path, tzname=None):
     """Builds the same structure as `vnstat --json` straight from a vnStat 2.x database file."""
     tz = _zone(tzname)
@@ -149,6 +172,11 @@ def read_sqlite(path, tzname=None):
             rows = con.execute("select id, name, alias, created, rxtotal, txtotal from interface order by id").fetchall()
         except sqlite3.Error as e:
             raise SourceError(f"{p} doesn't look like a vnStat database ({e})")
+        if tz is None:
+            try:
+                tz = _detect_tz(p, con.execute("select max(updated) from interface").fetchone()[0])
+            except sqlite3.Error:
+                pass
         out = []
         for iid, name, alias, created, rxt, txt in rows:
             traffic = {"total": {"rx": rxt or 0, "tx": txt or 0}}

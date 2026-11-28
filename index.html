@@ -211,6 +211,10 @@ th:nth-child(n+2),td:nth-child(n+2){width:20%}
 @keyframes sh{0%{background-position:-400px 0}100%{background-position:400px 0}}
 .skel{background:linear-gradient(90deg,var(--line) 25%,var(--hover) 50%,var(--line) 75%);background-size:800px 100%;animation:sh 1.3s infinite linear;border-radius:10px;border-color:transparent}
 .ph{display:none;position:absolute;inset:0}
+body.vload .vph{display:block}
+body.vload #c-main,body.vload #c-cum,body.vload #c-donut{visibility:hidden}
+.now.skel{min-height:210px}
+.skrow td{padding:4px 0!important;border:0!important}
 body:not(.ready) .ph{display:block}
 body:not(.ready) canvas{visibility:hidden}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:50}
@@ -361,7 +365,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
     </div>
   </div>
   <div class="kpis" id="kpis"></div>
-  <div class="cv"><canvas id="c-main" class="big"></canvas><div class="tip"></div><div class="ph skel"></div></div>
+  <div class="cv"><canvas id="c-main" class="big"></canvas><div class="tip"></div><div class="ph vph skel"></div></div>
   <div class="legend">
     <span id="lrx"><i style="background:var(--rx)"></i>Download</span>
     <span id="ltx"><i style="background:var(--tx)"></i>Upload</span>
@@ -372,12 +376,12 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 <div class="grid a">
   <section class="panel">
     <h2>Cumulative transfer</h2><div class="sub">Running total over the selected range. Drag to measure a span.</div>
-    <div class="cv"><canvas id="c-cum" class="mid sel"></canvas><div class="tip"></div><div class="ph skel"></div></div>
+    <div class="cv"><canvas id="c-cum" class="mid sel"></canvas><div class="tip"></div><div class="ph vph skel"></div></div>
     <div class="selbar" id="selbar"></div>
   </section>
   <section class="panel">
     <h2>Download vs upload</h2><div class="sub">Share of the selected range</div>
-    <div class="cv"><canvas id="c-donut" class="mid"></canvas><div class="ph skel"></div></div>
+    <div class="cv"><canvas id="c-donut" class="mid"></canvas><div class="ph vph skel"></div></div>
     <div class="dl" id="donut-legend"></div>
   </section>
 </div>
@@ -469,7 +473,8 @@ function loadSet(){
 }
 const S = {set:loadSet(), period:"day", fails:0, dismissed:false, config:window.__CONFIG__ || {servers:[]}, server:null, data:null, iface:null, rows:[],
            show:{rx:true,tx:true}, sort:{k:"t",d:-1}, donut:null, sel:null,
-           stamp:0, stale:false, failing:false, err:"", inflight:null, ac:null, lastDone:0, nextAt:0, timer:0, cd:0};
+           stamp:0, stale:false, failing:false, err:"", inflight:null, inflightKey:"", ac:null, lastDone:0, nextAt:0, timer:0, cd:0,
+           series:{}, pattern:{}};
 const saveSet = () => lsSet("vnstat:settings", JSON.stringify(S.set));
 const p2 = n => String(n).padStart(2,"0");
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -574,11 +579,11 @@ function floorSlot(p,t){
 }
 const entryOf = (p,t) => { const d=new Date(t); return {date:{year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate()}, time:{hour:d.getHours(),minute:d.getMinutes()}} };
 function countSlots(p,a,b){ let n=0,t=a; while (t<=b && n<200000){ n++; t=addSlots(p,t,1) } return n }
-function buildSlots(p,all,want){
+function buildSlots(p,all,want,firstMs){
   const win=want<0?calWindow(want):null;
   const map=new Map(all.map(e=>[floorSlot(p,ts(e)),e]));            // snap each bucket to its slot
   const nowF=floorSlot(p,Date.now());
-  const firstT=all.length?floorSlot(p,ts(all[0])):nowF, endT=Math.max(nowF,all.length?floorSlot(p,ts(all[all.length-1])):nowF);
+  const firstT=firstMs!=null?floorSlot(p,firstMs):all.length?floorSlot(p,ts(all[0])):nowF, endT=Math.max(nowF,all.length?floorSlot(p,ts(all[all.length-1])):nowF);
   const total=countSlots(p,firstT,endT);
   const isAll=!win&&(!want||want>=total);
   const stop=win?Math.min(endT,floorSlot(p,win.end.getTime()-1)):endT;
@@ -875,21 +880,89 @@ function plan(){
   }
   renderConn();
 }
-function load(manual){
-  if (S.inflight) return S.inflight;                                   // one request at a time
-  if (manual && Date.now()-S.lastDone<3000){ toast("Already up to date"); return Promise.resolve() }
+/* ---------- on-demand data ----------
+   The server returns a small overview (interfaces, totals, first/last bucket per period, hour/weekday patterns) plus only
+   the rows for the interface + period + time window on screen. Rows are cached per interface+period; a wider window or a
+   different tab fetches more, and background refreshes only ask for what is newer than the cache. */
+const z2 = n => String(n).padStart(2,"0");
+const keyOf = t => { const d=new Date(t); return `${d.getFullYear()}-${z2(d.getMonth()+1)}-${z2(d.getDate())}T${z2(d.getHours())}:${z2(d.getMinutes())}` };
+const ckey = (i,p) => i+"|"+p;
+function viewNeed(){
+  const p=S.period; if (!p||!S.iface) return null;
+  const R=RANGES[p]||{def:0,presets:[]};
+  let want=S.set.range[p]; if (want===undefined) want=R.def;
+  if (want<0 && !R.presets.some(([,n])=>n===want)) want=R.def;
+  const t0=floorSlot(p,Date.now()), recent=addSlots(p,t0,-2);     // always include the present + previous bucket (the "now" card)
+  let start=null;                                                    // null = everything
+  if (want<0) start=Math.min(calWindow(want).start.getTime(),recent);
+  else if (want>0) start=Math.min(addSlots(p,t0,-(want-1)),recent);
+  return {iface:S.iface,period:p,since:start==null?null:keyOf(start-864e5)};   // one day of slack covers timezone differences
+}
+function covered(n){
+  if (!n) return true;
+  const c=S.series[ckey(n.iface,n.period)];
+  return !!c && (c.since===null || (n.since!==null && c.since<=n.since));
+}
+function bind(){
+  const itf=S.data&&S.data.interfaces.find(i=>i.name===S.iface); if (!itf) return null;
+  for (const k of Object.keys(PERIODS)){ const c=S.series[ckey(itf.name,k)]; itf.traffic[k]=c?c.list:[] }
+  itf.pattern=S.pattern[itf.name]; itf.meta=itf.meta||{};
+  return itf;
+}
+function ingest(j,rq){
+  normalize(j);
+  const itf=j.interfaces.find(i=>i.name===rq.iface);
+  if (!itf) return;
+  for (const p of rq.periods){
+    const inc=(itf.traffic&&itf.traffic[p])||[], key=ckey(rq.iface,p), c=S.series[key];
+    if (rq.merge && c){
+      const m=new Map(c.list.map(e=>[ts(e),e])); inc.forEach(e=>m.set(ts(e),e));
+      c.list=[...m.values()].sort((a,b)=>ts(a)-ts(b));
+    } else S.series[key]={since:rq.since,list:inc.slice().sort((a,b)=>ts(a)-ts(b))};
+  }
+  if (itf.pattern) S.pattern[rq.iface]=itf.pattern;
+}
+function currentRq(){
+  const n=viewNeed()||{iface:S.set.iface[S.server]||"eth0",period:S.period,since:null,guess:true};
+  if (n.guess){ const R=RANGES[n.period]||{def:0}; const sv=S.iface; S.iface=n.iface; const m=viewNeed(); S.iface=sv; if (m) n.since=m.since }
+  const c=S.series[ckey(n.iface,n.period)];
+  if (!n.guess && c && c.list.length && covered(n))     // already have rows: only ask for what is newer
+    return {iface:n.iface,periods:[n.period],since:keyOf(ts(c.list[c.list.length-1])-864e5),merge:true,pattern:!S.pattern[n.iface]};
+  return {iface:n.iface,periods:[n.period],since:n.since,merge:false,pattern:true};
+}
+const rqKey = r => [r.iface,r.periods,r.since,r.merge].join("|");
+function persist(sid,rq){
+  try{
+    const c=S.series[ckey(rq.iface,rq.periods[0])];
+    const data=Object.assign({},S.data,{interfaces:S.data.interfaces.map(i=>Object.assign({},i,{traffic:{total:i.traffic.total}}))});
+    lsSet(cacheKey(sid),JSON.stringify({t:S.stamp,data,rq:{iface:rq.iface,period:rq.periods[0],since:c?c.since:rq.since},list:c&&c.list.length<=2500?c.list:null}));
+  }catch(e){}
+}
+function restore(c){
+  S.series={}; S.pattern={};
+  for (const i of c.data.interfaces) if (i.pattern) S.pattern[i.name]=i.pattern;
+  if (c.list&&c.rq) S.series[ckey(c.rq.iface,c.rq.period)]={since:c.rq.since,list:c.list};
+  S.stale=true; apply(c.data,c.t);
+}
+function load(manual,need){
+  if (S.inflight && !need) return S.inflight;                          // one request at a time
+  if (need && S.inflight){ if (S.inflightKey===rqKey(need)) return S.inflight; if (S.ac) S.ac.abort(); S.inflight=null }   // the view changed: drop the old request
+  if (manual && !need && Date.now()-S.lastDone<3000){ toast("Already up to date"); return Promise.resolve() }
   const sid=S.server, ac=new AbortController(); S.ac=ac;
+  const rq=need||currentRq(); S.inflightKey=rqKey(rq);
   setBusy(true); renderConn();
+  const url="api/vnstat?server="+encodeURIComponent(sid)+"&interface="+encodeURIComponent(rq.iface)+"&periods="+rq.periods.join(",")+(rq.since?"&since="+rq.since:"")+(rq.pattern?"&pattern=1":"");
   const p=(async()=>{
     try{
-      const r=await fetch("api/vnstat?server="+encodeURIComponent(sid),{cache:"no-store",signal:ac.signal});
+      const r=await fetch(url,{cache:"no-store",signal:ac.signal});
       let j; try{ j=await r.json() }catch(e){ throw new Error("HTTP "+r.status) }
       if (!r.ok||j.error||!j.interfaces) throw new Error(j.error||"HTTP "+r.status);
       if (sid!==S.server) return;
       const wasDown=S.fails>=POPUP_AFTER;
       S.failing=false; S.fails=0; S.dismissed=false; S.err=""; S.stale=false; S.lastDone=Date.now();
+      ingest(j,rq);
       apply(j,Date.now());
-      lsSet(cacheKey(sid),JSON.stringify({t:S.stamp,data:j}));
+      persist(sid,rq);
       if (wasDown) toast("Reconnected");
     }catch(e){
       if (e.name==="AbortError"||sid!==S.server) return;
@@ -900,33 +973,46 @@ function load(manual){
   })();
   S.inflight=p; return p;
 }
-/* 5-min and hourly buckets carry an exact epoch `timestamp`; show them in this browser's timezone so they line up
-   with "now" whatever timezone the server or vnStat host uses (including half-hour zones like India). */
+/* 5-min and hourly buckets carry an exact epoch `timestamp` (database sources); show them in this browser's timezone so
+   they line up with "now" whatever timezone the server or vnStat host uses (including half-hour zones like India). */
 function normalize(j){
-  for (const itf of j.interfaces||[]) for (const k of ["fiveminute","hour"]) for (const e of (itf.traffic&&itf.traffic[k])||[]){
-    if (!e.timestamp) continue;
+  const fix=e=>{
+    if (!e||!e.timestamp) return;
     const d=new Date(e.timestamp*1000);
     e.date={year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate()};
     e.time={hour:d.getHours(),minute:d.getMinutes()};
+  };
+  for (const itf of j.interfaces||[]) for (const k of ["fiveminute","hour"]){
+    ((itf.traffic&&itf.traffic[k])||[]).forEach(fix);
+    fix(itf.meta&&itf.meta[k]&&itf.meta[k].first);
   }
 }
 function apply(j,t){
-  normalize(j);
   S.data=j; S.stamp=t;
   $("ver").textContent=j.vnstatversion?"v"+j.vnstatversion:"";
   fillIfaces(); render();
   document.body.classList.add("ready");
   drawAll();
 }
+function showSkeleton(){
+  document.body.classList.add("vload");
+  S.rows=[]; S.sel=null;
+  $("sub-main").textContent="Loading…";
+  const nw=$("now"); nw.classList.add("skel"); nw.innerHTML="";
+  $("kpis").innerHTML=`<div class="selgrid">${'<div class="skel" style="height:62px"></div>'.repeat(5)}</div>`;
+  $("donut-legend").innerHTML='<div class="skel" style="height:18px;margin:6px 0"></div>'.repeat(2);
+  $("tbody").innerHTML=Array.from({length:7},()=>'<tr class="skrow"><td colspan="4"><div class="skel" style="height:44px"></div></td></tr>').join("");
+  $("lgap").hidden=true;
+}
 function switchServer(id){
   if (S.ac) S.ac.abort();
   S.inflight=null; S.ac=null; clearTimeout(S.timer);
   S.server=id; S.set.server=id; saveSet();
-  S.data=null; S.failing=false; S.fails=0; S.dismissed=false; S.sel=null; S.stale=false; S.lastDone=0;
+  S.data=null; S.series={}; S.pattern={}; S.failing=false; S.fails=0; S.dismissed=false; S.sel=null; S.stale=false; S.lastDone=0;
   $("server").value=id;
   setBusy(false);
   let c=null; try{ c=JSON.parse(lsGet(cacheKey(id))||"null") }catch(e){}
-  if (c&&c.data){ S.stale=true; apply(c.data,c.t) }
+  if (c&&c.data&&c.rq) restore(c);
   else { document.body.classList.remove("ready"); renderConn() }
   load();
 }
@@ -969,23 +1055,31 @@ addEventListener("keydown",e=>{ if (e.key==="Escape" && S.sel && !$("dlg").open)
 
 /* ---------- render ---------- */
 function render(){
-  const itf=S.data?.interfaces.find(i=>i.name===S.iface);
+  const itf=bind();
   if (!itf) return;
-  const tr=itf.traffic||{};
-  const avail=Object.keys(PERIODS).filter(k=>(tr[k]||[]).length);
+  const tr=itf.traffic;
+  const avail=Object.keys(PERIODS).filter(k=>itf.meta&&itf.meta[k]);
   if (!avail.includes(S.period)) S.period=avail.includes("day")?"day":avail[0];
   $("tabs").innerHTML=avail.map(k=>`<button data-p="${k}" class="${k===S.period?"on":""}">${PERIODS[k]}</button>`).join("");
 
-  const all=S.period?(tr[S.period]||[]).slice().sort((a,b)=>ts(a)-ts(b)):[];
+  const need=viewNeed(), pend=!!need&&!covered(need);                // rows for this view not loaded yet -> skeleton + fetch
+  const all=(S.period&&!pend)?(tr[S.period]||[]).slice().sort((a,b)=>ts(a)-ts(b)):[];
+  const fm=itf.meta&&itf.meta[S.period], firstAt=fm?ts(fm.first):null;
   const R=RANGES[S.period]||{def:0,presets:[]};
   let want=S.set.range[S.period]; if (want===undefined) want=R.def;
   if (want<0 && !R.presets.some(([,n])=>n===want)) want=R.def;
-  const B=S.period?buildSlots(S.period,all,want):{slots:[],total:0,isAll:true};
-  const firstMs=all.length?ts(all[0]):Infinity;
+  const B=S.period?buildSlots(S.period,all,want,firstAt):{slots:[],total:0,isAll:true};
+  const firstMs=firstAt!=null?firstAt:Infinity;
   const chips=[...R.presets.filter(([,n])=>n<0?(n===-1||n===-3||firstMs<calWindow(n).end.getTime()):n<B.total).map(([l,n])=>({l,n})),{l:"All",n:0}];
   $("ranges").innerHTML=chips.map(c=>`<button data-n="${c.n}" class="${(c.n===0?B.isAll:(!B.isAll&&c.n===want))?"on":""}">${c.l}</button>`).join("");
   $("ranges").hidden=B.total<2;
   syncUrl(want);
+  if (pend){
+    showSkeleton(); lifetime(itf); renderPatterns(itf);
+    load(false,{iface:S.iface,periods:[S.period],since:need.since,merge:false,pattern:!S.pattern[S.iface]});
+    return;
+  }
+  document.body.classList.remove("vload");
 
   const rows=B.slots.map(({t,e,cur})=>{
     const ent=e||entryOf(S.period,t);
@@ -1020,30 +1114,27 @@ function render(){
     `<div><i style="background:var(--rx)"></i>Download<b>${da}</b><em>${pc(rx)}</em></div>`+
     `<div><i style="background:var(--tx)"></i>Upload<b>${ua}</b><em>${pc(tx)}</em></div>`;
 
-  const hp=hourPattern(tr), dp=weekPattern(tr);
+  renderPatterns(itf);
+
+  table();
+}
+
+/* Hour-of-day and weekday averages are computed server-side, so no raw rows are needed here. */
+function hourPattern(pt){
+  const h=pt&&pt.hour; if (!h) return null;
+  return h.map((x,i)=>({short:h12(i), label:`${t12(i,0)} – ${t12((i+1)%24,0)}`, v:{rx:x.n?x.rx/x.n:0, tx:x.n?x.tx/x.n:0}}));
+}
+function weekPattern(pt){
+  const d=pt&&pt.dow; if (!d) return null;
+  return d.map((x,i)=>({short:DOW[i],label:DOW[i],v:{rx:x.n?x.rx/x.n:0,tx:x.n?x.tx/x.n:0}}));
+}
+function renderPatterns(itf){
+  const hp=hourPattern(itf.pattern), dp=weekPattern(itf.pattern);
   $("p-hod").hidden=!hp; $("p-dow").hidden=!dp;
   const ptip=r=>{ const [a,b,t]=trio(r.v.rx,r.v.tx); return tip(r.label,[["--rx","Avg download",a],["--tx","Avg upload",b]],"Avg total "+t) };
   const pser=[{key:"rx",c:"--rx"},{key:"tx",c:"--tx"}];
   if (hp) hod.set({rows:hp,series:pser,mode:"stack",tip:ptip,anchor:"left",xstep:3});
   if (dp) dow.set({rows:dp,series:pser,mode:"stack",tip:ptip,anchor:"left"});
-
-  table();
-}
-
-function hourPattern(tr){
-  const h=tr.hour||[]; if (!h.length) return null;
-  const s=Array.from({length:24},()=>({rx:0,tx:0,n:0}));
-  h.forEach(e=>{ const x=s[e.time.hour]; x.rx+=e.rx; x.tx+=e.tx; x.n++ });
-  return s.map((x,i)=>({
-    short:h12(i), label:`${t12(i,0)} – ${t12((i+1)%24,0)}`,
-    v:{rx:x.n?x.rx/x.n:0, tx:x.n?x.tx/x.n:0}
-  }));
-}
-function weekPattern(tr){
-  const d=tr.day||[]; if (!d.length) return null;
-  const s=Array.from({length:7},()=>({rx:0,tx:0,n:0}));
-  d.forEach(e=>{ const x=s[(new Date(e.date.year,e.date.month-1,e.date.day).getDay()+6)%7]; x.rx+=e.rx; x.tx+=e.tx; x.n++ });
-  return s.map((x,i)=>({short:DOW[i],label:DOW[i],v:{rx:x.n?x.rx/x.n:0,tx:x.n?x.tx/x.n:0}}));
 }
 
 const WD=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"], MONL=["January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -1256,13 +1347,16 @@ addEventListener("hashchange",()=>{            // edited by hand, or a bookmark 
   fillServers(); syncMode();
   if (S.set.period in PERIODS) S.period=S.set.period;
   const boot=window.__BOOT__;
-  if (boot && boot.server===S.server){ apply(boot.data,Date.now()) }          // embedded by server.py: first paint has data
-  else {
+  let fresh=false;
+  if (boot && boot.server===S.server && boot.view){                           // embedded by server.py: first paint has data
+    ingest(boot.data,{iface:boot.view.interface,periods:boot.view.periods,since:boot.view.since,merge:false});
+    apply(boot.data,Date.now()); fresh=true;
+  } else {
     let c=null; try{ c=JSON.parse(lsGet(cacheKey(S.server))||"null") }catch(e){}
-    if (c&&c.data){ S.stale=true; apply(c.data,c.t) }
+    if (c&&c.data&&c.rq) restore(c);
   }
   renderConn();
-  load();
+  if (fresh) plan(); else load();
 })();
 </script>
 </body>

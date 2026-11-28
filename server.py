@@ -1237,8 +1237,10 @@ class App:
             ttl = self.args.cache if ent["code"] == 200 else ERR_TTL
             if ent["body"] and ent["url"] == srv["url"] and time.time() - ent["t"] < ttl:
                 return ent["body"], ent["code"]
+            obj = None
             try:
-                body, code = json.dumps(self._fetch(srv, 2 if boot else 15)).encode(), 200
+                obj = self._fetch(srv, 2 if boot else 15)
+                body, code = json.dumps(obj).encode(), 200
             except SourceError as e:
                 body, code = json.dumps({"error": str(e)}).encode(), 502
             except FileNotFoundError:
@@ -1254,8 +1256,100 @@ class App:
             except Exception as e:  # noqa: BLE001 - report anything to the client
                 body, code = json.dumps({"error": f"{type(e).__name__}: {e}"}).encode(), 502
             if code == 200 or not boot:  # a quick page-load probe must not poison the cache with its short timeout
-                ent.update(url=srv["url"], t=time.time(), body=body, code=code)
+                ent.update(url=srv["url"], t=time.time(), body=body, code=code, obj=obj if code == 200 else None)
             return body, code
+
+    def view(self, srv, q, boot=False):
+        """Returns (bytes, status): the on-demand slice of a server's data. Only the requested interface/periods/window is
+        sent; every other interface and period is reduced to a few-byte summary."""
+        body, code = self.data(srv, boot)
+        if code != 200:
+            return body, code
+        ent = self.cache[srv["id"]]
+        obj = ent.get("obj")
+        if obj is None:
+            obj = json.loads(body)
+        return json.dumps(slice_view(obj, q), separators=(",", ":")).encode(), 200
+
+
+# ───────────────────────────── on-demand slices for the dashboard ─────────────────────────────
+PERIOD_KEYS = ("fiveminute", "hour", "day", "month", "year")
+
+
+def _ekey(e):
+    """Sortable wall-clock key of a bucket, e.g. 2026-11-28T20:15 (the date/time vnStat prints)."""
+    d, t = e.get("date") or {}, e.get("time") or {}
+    return f"{d.get('year', 0):04d}-{d.get('month', 1):02d}-{d.get('day', 1):02d}T{t.get('hour', 0):02d}:{t.get('minute', 0):02d}"
+
+
+def _pattern(tr):
+    """Average traffic per hour of day and per weekday, so the pattern charts need no raw rows in the browser."""
+    out = {}
+    hours = tr.get("hour") or []
+    if hours:
+        acc = [[0, 0, 0] for _ in range(24)]
+        for e in hours:
+            h = (e.get("time") or {}).get("hour")
+            if isinstance(h, int) and 0 <= h < 24:
+                a = acc[h]; a[0] += e.get("rx", 0); a[1] += e.get("tx", 0); a[2] += 1
+        out["hour"] = [{"rx": a[0], "tx": a[1], "n": a[2]} for a in acc]
+    days = tr.get("day") or []
+    if days:
+        acc = [[0, 0, 0] for _ in range(7)]
+        for e in days:
+            d = e.get("date") or {}
+            try:
+                wd = datetime(d["year"], d["month"], d["day"]).weekday()
+            except (KeyError, ValueError, TypeError):
+                continue
+            a = acc[wd]; a[0] += e.get("rx", 0); a[1] += e.get("tx", 0); a[2] += 1
+        out["dow"] = [{"rx": a[0], "tx": a[1], "n": a[2]} for a in acc]
+    return out
+
+
+def slice_view(data, q):
+    """q: {interface, periods:[...], since:'YYYY-MM-DDTHH:MM'|None, pattern:bool}. Without interface/periods → legacy full data."""
+    if not q:
+        return data
+    iface, periods, since = q.get("interface"), [p for p in (q.get("periods") or []) if p in PERIOD_KEYS], q.get("since")
+    out = {k: v for k, v in data.items() if k != "interfaces"}
+    ifs = []
+    for itf in data.get("interfaces") or []:
+        tr = itf.get("traffic") or {}
+        o = {k: v for k, v in itf.items() if k != "traffic"}
+        o["traffic"] = {"total": tr.get("total")}
+        meta = {}
+        for k in PERIOD_KEYS:
+            lst = tr.get(k) or []
+            if lst:
+                first = min(lst, key=_ekey)
+                meta[k] = {"count": len(lst), "first": {x: first[x] for x in ("date", "time", "timestamp") if x in first}}
+        o["meta"] = meta
+        if itf.get("name") == iface:
+            for k in periods:
+                o["traffic"][k] = [e for e in (tr.get(k) or []) if not since or _ekey(e) >= since]
+            if q.get("pattern"):
+                o["pattern"] = _pattern(tr)
+        ifs.append(o)
+    out["interfaces"] = ifs
+    return out
+
+
+_SINCE_RE = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$")
+
+
+def parse_view_query(qs):
+    """Builds the slice request from a query string; None means the legacy full-data response."""
+    if not any(k in qs for k in ("interface", "periods", "overview")):
+        return None
+    since = (qs.get("since") or [""])[0]
+    if since and not _SINCE_RE.match(since):
+        since = ""
+    if since and len(since) == 10:
+        since += "T00:00"
+    return {"interface": (qs.get("interface") or [""])[0],
+            "periods": [x for x in ((qs.get("periods") or [""])[0]).split(",") if x],
+            "since": since or None, "pattern": (qs.get("pattern") or ["0"])[0] in ("1", "true")}
 
 
 # ───────────────────────────── public read-only JSON API: /api/v1 ─────────────────────────────
@@ -1384,6 +1478,10 @@ def make_handler(app):
         def _send(self, body, code=200, ctype="application/json"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
+            if len(body) > 1200 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                body = zlib.compress(body, 5, wbits=31)      # gzip container
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -1432,10 +1530,16 @@ def make_handler(app):
                 html = (ROOT / "index.html").read_text(encoding="utf-8")
                 esc = lambda s: s.replace("<", "\\u003c")  # keeps JSON from closing the script tag
                 srv = app.server("")
-                body, code = app.data(srv, boot=True)
+                bq = {"periods": ["day"], "since": (datetime.now() - timedelta(days=62)).strftime("%Y-%m-%dT00:00"), "pattern": True}
+                body, code = app.view(srv, bq, boot=True)
                 js = "window.__CONFIG__=" + esc(json.dumps(app.cfg)) + ";"
                 if code == 200:
-                    js += "window.__BOOT__={server:" + esc(json.dumps(srv["id"])) + ",data:" + esc(body.decode()) + "};"
+                    boot = json.loads(body)
+                    names = [i.get("name") for i in boot.get("interfaces") or []]
+                    pick = "eth0" if "eth0" in names else (names[0] if names else "")
+                    bq["interface"] = pick
+                    body, code = app.view(srv, bq, boot=True)
+                    js += "window.__BOOT__={server:" + esc(json.dumps(srv["id"])) + ",view:" + esc(json.dumps({"interface": pick, "periods": ["day"], "since": bq["since"]})) + ",data:" + esc(body.decode()) + "};"
                 self._send(html.replace("<!--BOOT-->", "<script>" + js + "</script>").encode(), 200, "text/html; charset=utf-8")
             elif u.path in ASSETS:
                 ctype, data = ASSETS[u.path]
@@ -1452,7 +1556,8 @@ def make_handler(app):
                 srv = app.server(sid)
                 if not srv:
                     return self._json({"error": "unknown server"}, 404)
-                body, code = app.data(srv)
+                q = parse_view_query(parse_qs(u.query))
+                body, code = app.view(srv, q) if q else app.data(srv)
                 self._send(body, code)
             else:
                 self._json({"error": "not found"}, 404)

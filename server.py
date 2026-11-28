@@ -5,6 +5,12 @@
   python3 server.py --config my.toml --port 9000
   python3 server.py --demo              # first run only: creates a config with fake demo servers
 
+Read-only JSON API (all sizes are bytes; dates are the vnStat host's calendar dates):
+  GET /api/v1/servers                                   configured servers
+  GET /api/v1/servers/<id>/summary                      today / this month / this year / all-time per interface
+  GET /api/v1/servers/<id>/daily|monthly|yearly         upload/download totals per day / month / year
+      ?interface=eth0[,wlan0]  &limit=N (0 = all)  &start=YYYY[-MM[-DD]]  &end=...  &order=asc|desc  &pretty=1
+
 A server in the config can be:
   /var/lib/vnstat/vnstat.db             path to a vnStat SQLite database, opened read-only (also sqlite:/path)
   http(s)://host:8685/json.cgi          vergoh/vnstat docker image
@@ -13,6 +19,7 @@ A server in the config can be:
 """
 import argparse, calendar, json, math, os, random, re, sqlite3, subprocess, threading, time, urllib.error, urllib.request, zlib
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -91,28 +98,37 @@ class SourceError(Exception):
     """A problem with a data source that already has a user-readable message."""
 
 
-def _when(v, utc):
-    """vnStat stores a DATE as 'YYYY-MM-DD[ HH:MM:SS]' text (or an epoch). Returns a naive local datetime.
-    5-minute and hourly rows are UTC and converted to this machine's timezone; day/month/year rows are
-    already calendar dates."""
+def _when(v):
+    """vnStat stores a DATE as 'YYYY-MM-DD[ HH:MM:SS]' text (or an epoch). Returns a naive datetime.
+    5-minute and hourly rows are the vnStat host's *local wall-clock* time (vnStat's default, UseUTC 0)."""
     if isinstance(v, (int, float)) or re.fullmatch(r"\d{9,}", str(v).strip()):
         return datetime.fromtimestamp(int(v))
     t = str(v).strip().replace("T", " ")
     if len(t) >= 19:
-        dt = datetime.strptime(t[:19], "%Y-%m-%d %H:%M:%S")
-        return dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None) if utc else dt
+        return datetime.strptime(t[:19], "%Y-%m-%d %H:%M:%S")
     return datetime.strptime(t[:10], "%Y-%m-%d")
 
 
-def _epoch(v):
-    """UTC epoch seconds of a vnStat 5-minute/hourly DATE value."""
+def _epoch(v, tz=None):
+    """Real epoch seconds of a 5-minute/hourly DATE, reading the wall-clock in `tz` (default: this machine's zone)."""
     if isinstance(v, (int, float)) or re.fullmatch(r"\d{9,}", str(v).strip()):
         return int(v)
-    return calendar.timegm(datetime.strptime(str(v).strip().replace("T", " ")[:19], "%Y-%m-%d %H:%M:%S").timetuple())
+    dt = _when(v)
+    return int(dt.replace(tzinfo=tz).timestamp() if tz else dt.timestamp())
 
 
-def read_sqlite(path):
+def _zone(name):
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        raise SourceError(f"unknown timezone '{name}' (use a name like Asia/Kolkata or UTC)")
+
+
+def read_sqlite(path, tzname=None):
     """Builds the same structure as `vnstat --json` straight from a vnStat 2.x database file."""
+    tz = _zone(tzname)
     p = Path(path).expanduser()
     if not p.is_file():
         raise SourceError(f"database not found: {p}")
@@ -143,21 +159,21 @@ def read_sqlite(path):
                     data = []
                 lst = []
                 for d, rx, tx in data:
-                    dt = _when(d, timed)
+                    dt = _when(d)
                     e = {"id": len(lst), "rx": rx or 0, "tx": tx or 0}
                     e["date"] = ({"year": dt.year, "month": dt.month, "day": dt.day} if tbl in ("fiveminute", "hour", "day")
                                  else {"year": dt.year, "month": dt.month} if tbl == "month" else {"year": dt.year})
                     if timed:
                         e["time"] = {"hour": dt.hour, "minute": dt.minute}
                         try:  # exact instant, so clients can show it in their own timezone
-                            e["timestamp"] = _epoch(d)
+                            e["timestamp"] = _epoch(d, tz)
                         except ValueError:
                             pass
                     lst.append(e)
                 traffic[tbl] = lst
             item = {"name": name, "alias": alias or "", "traffic": traffic}
             try:
-                c = _when(created, False)
+                c = _when(created)
                 item["created"] = {"date": {"year": c.year, "month": c.month, "day": c.day}}
             except (ValueError, TypeError):
                 pass
@@ -228,7 +244,13 @@ def validate(cfg):
             key, val = _str(key, "interface name", 64), _str(val, "friendly name", 64)
             if key and val:
                 ifaces[key] = val
-        out.append({"id": sid, "name": name, "url": url, "interfaces": ifaces})
+        tzn = _str(s.get("timezone", ""), f"server {i} timezone", 64)
+        if tzn:
+            try:
+                ZoneInfo(tzn)
+            except Exception:
+                raise ValueError(f"server {i}: unknown timezone '{tzn}' (e.g. Asia/Kolkata)")
+        out.append({"id": sid, "name": name, "url": url, "timezone": tzn, "interfaces": ifaces})
     return {"servers": out}
 
 
@@ -240,6 +262,8 @@ def dump_toml(cfg):
     lines = ["# vnStat dashboard config. Edited from the Settings dialog (comments are not preserved).", ""]
     for s in cfg["servers"]:
         lines += ["[[servers]]", f"id = {_q(s['id'])}", f"name = {_q(s['name'])}", f"url = {_q(s['url'])}"]
+        if s.get("timezone"):
+            lines.append(f"timezone = {_q(s['timezone'])}")
         if s["interfaces"]:
             lines += ["", "[servers.interfaces]"] + [f"{_q(k)} = {_q(v)}" for k, v in s["interfaces"].items()]
         lines.append("")
@@ -299,7 +323,7 @@ class App:
         if kind == "demo":
             return demo_data(url)
         if kind == "sqlite":
-            return read_sqlite(url[7:] if url.startswith("sqlite:") else url)
+            return read_sqlite(url[7:] if url.startswith("sqlite:") else url, srv.get("timezone"))
         if kind == "local":
             out = subprocess.run([self.args.vnstat, "--json"], capture_output=True, text=True,
                                  timeout=timeout, check=True).stdout
@@ -341,6 +365,127 @@ class App:
             return body, code
 
 
+# ───────────────────────────── public read-only JSON API: /api/v1 ─────────────────────────────
+class ApiError(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code, self.msg = code, msg
+
+
+API_PERIODS = {"daily": "day", "monthly": "month", "yearly": "year"}
+_KEY_RE = {"daily": r"\d{4}-\d{2}-\d{2}", "monthly": r"\d{4}-\d{2}", "yearly": r"\d{4}"}
+_DEFAULT_LIMIT = {"daily": 31, "monthly": 12, "yearly": 0}
+
+
+def _key(period, d):
+    if period == "daily":
+        return f"{d['year']:04d}-{d['month']:02d}-{d['day']:02d}"
+    if period == "monthly":
+        return f"{d['year']:04d}-{d['month']:02d}"
+    return f"{d['year']:04d}"
+
+
+def _row(key, rx, tx):
+    return {"date": key, "rx": rx, "tx": tx, "total": rx + tx}
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _vnstat_json(app, srv):
+    body, code = app.data(srv)
+    data = json.loads(body)
+    if code != 200:
+        raise ApiError(502, data.get("error", "upstream error"))
+    return data
+
+
+def _iface_view(srv, itf):
+    names = srv.get("interfaces") or {}
+    return {"name": itf["name"], "label": names.get(itf["name"]) or itf.get("alias") or itf["name"]}
+
+
+def _server_stub(srv):
+    return {"id": srv["id"], "name": srv["name"]}
+
+
+def api_servers(app):
+    return {"servers": [{**_server_stub(s), "links": {
+        "summary": f"/api/v1/servers/{s['id']}/summary",
+        "daily": f"/api/v1/servers/{s['id']}/daily",
+        "monthly": f"/api/v1/servers/{s['id']}/monthly",
+        "yearly": f"/api/v1/servers/{s['id']}/yearly"}} for s in app.cfg["servers"]]}
+
+
+def api_summary(app, srv):
+    data = _vnstat_json(app, srv)
+    now = datetime.now()
+    want = {"today": ("daily", now.strftime("%Y-%m-%d")), "this_month": ("monthly", now.strftime("%Y-%m")),
+            "this_year": ("yearly", now.strftime("%Y"))}
+    out = []
+    for itf in data["interfaces"]:
+        tr = itf.get("traffic", {})
+        item = _iface_view(srv, itf)
+        for label, (period, key) in want.items():
+            hit = next((e for e in tr.get(API_PERIODS[period], []) if _key(period, e["date"]) == key), None)
+            item[label] = {**_row(key, hit["rx"], hit["tx"]), "recorded": True} if hit else {**_row(key, 0, 0), "recorded": False}
+        t = tr.get("total") or {"rx": 0, "tx": 0}
+        item["all_time"] = {"rx": t["rx"], "tx": t["tx"], "total": t["rx"] + t["tx"]}
+        out.append(item)
+    return {"server": _server_stub(srv), "generated": _now_iso(), "units": "bytes", "interfaces": out}
+
+
+def _one(q, name):
+    return (q.get(name) or [None])[-1]
+
+
+def api_series(app, srv, period, q):
+    data = _vnstat_json(app, srv)
+    order = (_one(q, "order") or "asc").lower()
+    if order not in ("asc", "desc"):
+        raise ApiError(400, "order must be asc or desc")
+    raw = _one(q, "limit")
+    try:
+        limit = _DEFAULT_LIMIT[period] if raw is None else (0 if raw.lower() == "all" else int(raw))
+        if not 0 <= limit <= 100000:
+            raise ValueError
+    except ValueError:
+        raise ApiError(400, "limit must be a whole number 0-100000 (0 or 'all' = everything)")
+    bounds = {}
+    for name in ("start", "end"):
+        v = _one(q, name)
+        if v is None:
+            continue
+        # accept a coarser prefix, e.g. start=2026 or end=2026-11 for daily data
+        if not re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", v):
+            raise ApiError(400, f"{name} must look like YYYY, YYYY-MM or YYYY-MM-DD")
+        bounds[name] = v
+    ifaces = data["interfaces"]
+    wanted = [x.strip() for v in q.get("interface", []) for x in v.split(",") if x.strip()]
+    if wanted:
+        known = {i["name"] for i in ifaces}
+        missing = [w for w in wanted if w not in known]
+        if missing:
+            raise ApiError(404, f"unknown interface: {', '.join(missing)} (available: {', '.join(sorted(known))})")
+        ifaces = [i for i in ifaces if i["name"] in wanted]
+    out = []
+    for itf in ifaces:
+        rows = sorted((_row(_key(period, e["date"]), e["rx"], e["tx"]) for e in itf.get("traffic", {}).get(API_PERIODS[period], [])),
+                      key=lambda r: r["date"])
+        if "start" in bounds:
+            rows = [r for r in rows if r["date"] >= bounds["start"][:len(r["date"])]]
+        if "end" in bounds:
+            rows = [r for r in rows if r["date"] <= bounds["end"][:len(r["date"])]]
+        if limit:
+            rows = rows[-limit:]
+        rx, tx = sum(r["rx"] for r in rows), sum(r["tx"] for r in rows)
+        if order == "desc":
+            rows.reverse()
+        out.append({**_iface_view(srv, itf), "count": len(rows), "totals": {"rx": rx, "tx": tx, "total": rx + tx}, "data": rows})
+    return {"server": _server_stub(srv), "period": period, "generated": _now_iso(), "units": "bytes", "interfaces": out}
+
+
 def make_handler(app):
     class H(BaseHTTPRequestHandler):
         def _send(self, body, code=200, ctype="application/json"):
@@ -354,8 +499,42 @@ def make_handler(app):
         def _json(self, obj, code=200):
             self._send(json.dumps(obj).encode(), code)
 
+        def _api_v1(self, u):
+            q = parse_qs(u.query)
+            parts = [p for p in u.path.split("/") if p][2:]          # drop "api", "v1"
+            try:
+                if not parts or parts == ["servers"]:
+                    res = api_servers(app)
+                elif parts[0] == "servers" and len(parts) in (2, 3):
+                    srv = app.server(parts[1])
+                    if not srv:
+                        raise ApiError(404, f"unknown server: {parts[1]}")
+                    what = parts[2] if len(parts) == 3 else "summary"
+                    if what == "summary":
+                        res = api_summary(app, srv)
+                    elif what in API_PERIODS:
+                        res = api_series(app, srv, what, q)
+                    else:
+                        raise ApiError(404, "unknown resource (use summary, daily, monthly or yearly)")
+                else:
+                    raise ApiError(404, "not found")
+                code = 200
+            except ApiError as e:
+                res, code = {"error": e.msg}, e.code
+            body = json.dumps(res, indent=2 if _one(q, "pretty") in ("1", "true") else None).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if app.args.cors:
+                self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             u = urlparse(self.path)
+            if u.path == "/api/v1" or u.path.startswith("/api/v1/"):
+                return self._api_v1(u)
             if u.path in ("/", "/index.html"):
                 html = (ROOT / "index.html").read_text(encoding="utf-8")
                 esc = lambda s: s.replace("<", "\\u003c")  # keeps JSON from closing the script tag
@@ -405,6 +584,7 @@ if __name__ == "__main__":
     p.add_argument("--local", action="store_true", help="when creating a new config, use the local vnstat binary")
     p.add_argument("--vnstat", default="vnstat", help="vnstat binary for local: servers")
     p.add_argument("--cache", type=float, default=5, help="seconds to cache each server's response")
+    p.add_argument("--cors", action="store_true", help="send Access-Control-Allow-Origin: * on /api/v1 so other web pages can read it")
     p.add_argument("--demo", action="store_true", help="when creating a new config, use demo servers")
     a = p.parse_args()
     app = App(a)

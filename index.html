@@ -222,6 +222,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 .theme .sw i{display:block;height:100%;border-radius:4px}
 .theme span{display:block;margin-top:6px;font-weight:600}
 .srv{display:grid;grid-template-columns:1fr 2fr auto;gap:8px;margin-bottom:8px}
+.srv .z{grid-column:1/-1;order:3;font-size:12.5px}
 .srv input{width:100%}
 @media (max-width:560px){.srv{grid-template-columns:1fr auto}.srv .u{grid-column:1/-1;order:3}}
 .ifr{display:grid;grid-template-columns:minmax(80px,auto) 1fr;gap:8px;align-items:center;margin-bottom:8px}
@@ -386,11 +387,13 @@ function ftick(b){                                           // axis ticks keep 
    The unit is the total's, stepping down once (TiB -> GiB) when the smaller side would otherwise read 0.0x. */
 function trio(rx,tx){
   const {base,u}=UNITS(); let i=0, t=rx+tx; while (t>=base && i<u.length-1){ t/=base; i++ }
-  const sm=Math.min(rx,tx), lg=Math.max(rx,tx);
+  const top=i, sm=Math.min(rx,tx), lg=Math.max(rx,tx);
   if (i>=4 && sm>0 && sm<0.5*Math.pow(base,i) && lg/Math.pow(base,i-1)<10000) i--;
   const dec=decFor(i,2), s=Math.pow(base,i), k=Math.pow(10,dec), r=v=>Math.round(v/s*k)/k;
   const a=r(rx), b=r(tx), out=v=>v.toLocaleString("en-US",{minimumFractionDigits:dec,maximumFractionDigits:dec})+" "+u[i];
-  return [out(a),out(b),out(+(a+b).toFixed(dec))];
+  // 4th value: the headline total in its natural unit (TiB stays TiB even when the parts step down to GiB)
+  const bd=decFor(top,2), big=(rx+tx)/Math.pow(base,top);
+  return [out(a),out(b),out(+(a+b).toFixed(dec)),(top===i?out(+(a+b).toFixed(dec)):big.toLocaleString("en-US",{minimumFractionDigits:bd,maximumFractionDigits:bd})+" "+u[top])];
 }
 const t12 = (h,m) => `${h%12||12}:${p2(m)}${h<12?"AM":"PM"}`;
 const h12 = h => `${h%12||12}${h<12?"AM":"PM"}`;
@@ -862,8 +865,8 @@ function render(){
   applySel();
 
   const rx=rec.reduce((a,r)=>a+r.v.rx,0), tx=rec.reduce((a,r)=>a+r.v.tx,0), tot=rx+tx;
-  const [da,ua,ta]=trio(rx,tx);
-  S.donut={parts:[{v:rx,c:"--rx"},{v:tx,c:"--tx"}],total:ta};
+  const [da,ua,ta,bga]=trio(rx,tx);
+  S.donut={parts:[{v:rx,c:"--rx"},{v:tx,c:"--tx"}],total:bga};
   const pc=v=>tot?(v/tot*100).toFixed(1)+"%":"–";
   $("donut-legend").innerHTML=
     `<div><i style="background:var(--rx)"></i>Download<b>${da}</b><em>${pc(rx)}</em></div>`+
@@ -913,9 +916,9 @@ function nowCard(itf){
     : `${dstr(dd)} · ${t12(d0.getHours(),d0.getMinutes())} – ${t12(d1.getHours(),d1.getMinutes())}`;
   let body;
   if (cur){
-    const [a,b,t]=trio(cur.rx,cur.tx), tot=cur.rx+cur.tx, pr=tot?cur.rx/tot*100:50;
+    const [a,b,t,big]=trio(cur.rx,cur.tx), tot=cur.rx+cur.tx, pr=tot?cur.rx/tot*100:50;
     const secs=Math.min((t1-t0)/1000,Math.max(60,(Date.now()-t0)/1000));
-    body=`<div class="nbig"><b>${t}</b><span class="mut">total so far</span></div>`+
+    body=`<div class="nbig"><b>${big}</b><span class="mut">total so far</span></div>`+
       `<div class="lbar" role="img" aria-label="Download ${pr.toFixed(0)}%, upload ${(100-pr).toFixed(0)}%"><i style="width:${pr}%;background:var(--rx)"></i><i style="flex:1;background:var(--tx)"></i></div>`+
       `<div class="ngrid"><div><small><i style="background:var(--rx)"></i>Download</small><b>${a}</b></div>`+
       `<div><small><i style="background:var(--tx)"></i>Upload</small><b>${b}</b></div>`+
@@ -947,7 +950,7 @@ function kpis(rows){
 /* All-time totals barely change between views, so they sit apart on the right. */
 function lifetime(itf){
   const el=$("life"); el.classList.remove("skel");
-  const lt=itf.traffic.total||{rx:0,tx:0}, tot=lt.rx+lt.tx, [a,b,t]=trio(lt.rx,lt.tx);
+  const lt=itf.traffic.total||{rx:0,tx:0}, tot=lt.rx+lt.tx, [a,b,t,big]=trio(lt.rx,lt.tx);
   const c=itf.created&&itf.created.date; let since="";
   if (c&&c.year){
     const cd={year:c.year,month:c.month||1,day:c.day||1}, days=Math.max(1,Math.round((Date.now()-new Date(cd.year,cd.month-1,cd.day))/864e5));
@@ -955,7 +958,7 @@ function lifetime(itf){
   }
   const pr=tot?lt.rx/tot*100:50;
   el.innerHTML=`<span class="kick">All-time · ${esc(ifaceLabel(itf))}</span>`+
-    `<div class="nbig"><b>${t}</b></div>`+(since?`<div class="mut" style="font-size:12px">${esc(since)}</div>`:"")+
+    `<div class="nbig"><b>${big}</b></div>`+(since?`<div class="mut" style="font-size:12px">${esc(since)}</div>`:"")+
     `<div class="lbar" role="img" aria-label="Download ${pr.toFixed(1)}%, upload ${(100-pr).toFixed(1)}%" style="margin-top:auto"><i style="width:${pr}%;background:var(--rx)"></i><i style="flex:1;background:var(--tx)"></i></div>`+
     `<div class="lk"><span><i style="background:var(--rx)"></i>Download <b>${a}</b> ${pr.toFixed(1)}%</span><span><i style="background:var(--tx)"></i>Upload <b>${b}</b> ${(100-pr).toFixed(1)}%</span></div>`;
 }
@@ -1022,6 +1025,7 @@ function buildServers(){
   $("srvlist").innerHTML=D.servers.map((s,i)=>
     `<div class="srv"><input type="text" class="n" data-i="${i}" value="${esc(s.name)}" placeholder="Name" aria-label="Server name">`+
     `<input type="text" class="u" data-i="${i}" value="${esc(s.url)}" placeholder="/var/lib/vnstat/vnstat.db  or  http://host:8685/json.cgi" aria-label="Database path or URL" spellcheck="false" autocapitalize="off">`+
+    (/^(sqlite:|\/|\.\/|~|[A-Za-z]:[\\/])/.test(s.url||"")?`<input type="text" class="z" data-i="${i}" value="${esc(s.timezone||"")}" placeholder="Timezone of the vnStat host, e.g. Asia/Kolkata (blank = this server's)" aria-label="Database timezone" spellcheck="false" autocapitalize="off">`:"")+
     `<button class="btn x" data-i="${i}" title="Remove" aria-label="Remove server"${D.servers.length<2?" disabled":""}>✕</button></div>`).join("");
   buildIfaces();
 }
@@ -1053,7 +1057,8 @@ $("s-refresh").onchange=e=>{ S.set.refresh=+e.target.value; saveSet(); if (!S.fa
 $("s-rel").onchange=e=>{ S.set.rel=e.target.checked; saveSet(); render(); drawAll() };
 $("srvlist").addEventListener("input",e=>{
   const i=e.target.dataset.i; if (i===undefined) return;
-  D.servers[i][e.target.classList.contains("n")?"name":"url"]=e.target.value;
+  D.servers[i][e.target.classList.contains("n")?"name":e.target.classList.contains("z")?"timezone":"url"]=e.target.value;
+  if (e.target.classList.contains("u")) { const row=e.target.closest(".srv"), had=!!row.querySelector(".z"), want=/^(sqlite:|\/|\.\/|~|[A-Za-z]:[\\/])/.test(e.target.value); if (had!==want){ const v=document.activeElement, pos=e.target.selectionStart; buildServers(); const n=$("srvlist").querySelectorAll(".u")[i]; n.focus(); n.setSelectionRange(pos,pos) } }
 });
 $("srvlist").addEventListener("click",e=>{
   const b=e.target.closest(".x"); if (!b||b.disabled) return;

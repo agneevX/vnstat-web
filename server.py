@@ -362,6 +362,13 @@ class App:
                 data = json.loads(r.read().decode("utf-8"))
         if not isinstance(data, dict) or "interfaces" not in data:
             raise ValueError("response is not vnStat JSON")
+        # vnStat's JSON `timestamp` is the local wall-clock encoded as if it were UTC (20:15 local -> 20:15Z), not a real
+        # instant. Drop it so clients use the date/time fields, which are the host's local clock as vnStat prints them.
+        for itf in data.get("interfaces") or []:
+            for key in ("fiveminute", "hour"):
+                for e in ((itf.get("traffic") or {}).get(key)) or []:
+                    if isinstance(e, dict):
+                        e.pop("timestamp", None)
         return data
 
     def data(self, srv, boot=False):
